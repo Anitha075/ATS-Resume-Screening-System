@@ -39,6 +39,8 @@ public class ResumeServiceImpl implements ResumeService {
             "rest","api","rest api","microservices",
             "git","github","jira",
             "hibernate","jpa",
+            "postgres sql",
+            "java script",
             "c","c++","python","sql"
     );
 
@@ -226,7 +228,7 @@ public class ResumeServiceImpl implements ResumeService {
             MultipartFile resumeFile,
             MultipartFile jdFile) throws Exception {
 
-        //Extract text
+        // 1. Extract text
         String resumeText = extractFileText(resumeFile);
 
         if (jdFile == null || jdFile.isEmpty()) {
@@ -235,127 +237,75 @@ public class ResumeServiceImpl implements ResumeService {
 
         String jdText = extractFileText(jdFile);
 
-        //Clean text
+        // 2. Clean text
         String cleanedResume = cleanText(resumeText);
         String cleanedJD = cleanText(jdText);
 
-        //  Extract personal info
+        // 3. Extract personal info
         String name = extractName(resumeText);
         String email = extractEmail(resumeText);
         String phone = extractPhone(resumeText);
-        //CHECK IF RESUME ALREADY EXISTS
-        Optional<Resume> existingResume = resumeRepository.findByEmail(email);
 
-        if (existingResume.isPresent()) {
-            Resume resume = existingResume.get();
-
-            // Recreate JD skills from uploaded JD
-            Set<String> jdSkills = extractSkillsFromJD(cleanedJD);
-
-            // Matched skills from DB
-            Set<String> matchedSkills = resume.getSkills();
-
-            // Calculate missing skills
-            Set<String> missingSkills = new HashSet<>(jdSkills);
-            missingSkills.removeAll(matchedSkills);
-
-            Map<String, Object> response = new HashMap<>();
-            response.put("name", resume.getName());
-            response.put("email", resume.getEmail());
-            response.put("phone", resume.getPhone());
-            response.put("atsScore", resume.getAtsScore());
-            response.put("exactScore", resume.getExactScore());
-            response.put("semanticScore", resume.getSemanticScore());
-            response.put("matchLevel", resume.getMatchLevel());
-            response.put("feedback", resume.getFeedback());
-
-            response.put("matchedSkills", new ArrayList<>(matchedSkills));
-            response.put("missingSkills", new ArrayList<>(missingSkills));
-
-            response.put("message", "Resume already analyzed. Showing previous result.");
-
-            return response;
-        }
-
-
-        // 4Extract JD skills dynamically
+        // 4. Extract JD skills dynamically
         Set<String> jdSkills = extractSkillsFromJD(cleanedJD);
 
-        // Extract matched resume skills
-        Set<String> resumeSkills =
-                extractSkillsFromResume(cleanedResume, jdSkills);
+        // 5. Extract matched resume skills
+        Set<String> resumeSkills = extractSkillsFromResume(cleanedResume, jdSkills);
 
         Set<String> matchedSkills = new HashSet<>(resumeSkills);
         Set<String> missingSkills = new HashSet<>(jdSkills);
         missingSkills.removeAll(resumeSkills);
 
-        // Exact Match Score
-        double exactScore =
-                calculateExactMatch(resumeSkills, jdSkills);
+        // 6. Calculate scores
+        double exactScore = calculateExactMatch(resumeSkills, jdSkills);
+        double semanticScore = calculateTfIdfCosineSimilarity(cleanedResume, cleanedJD) * 100;
 
-        //  Semantic Score
-        double semanticScore =
-                calculateTfIdfCosineSimilarity(cleanedResume, cleanedJD) * 100;
+        double finalScore = (exactScore * 0.4) + (semanticScore * 0.6);
+        double roundedScore = Math.round(finalScore * 100.0) / 100.0;
 
-        // Final Score
-        double finalScore =
-                (exactScore * 0.4) + (semanticScore * 0.6);
-
-        double roundedScore =
-                Math.round(finalScore * 100.0) / 100.0;
-
-        //  Match Level
         String matchLevel;
+        if (roundedScore >= 85) matchLevel = "Strong Match";
+        else if (roundedScore >= 60) matchLevel = "Moderate Match";
+        else matchLevel = "Low Match";
 
-        if (roundedScore >= 85)
-            matchLevel = "Strong Match";
-        else if (roundedScore >= 60)
-            matchLevel = "Moderate Match";
-        else
-            matchLevel = "Low Match";
+        // 7. Generate feedback
+        List<String> feedback = generateFeedback(jdSkills, resumeSkills);
 
-        //Feedback
-        List<String> feedback =
-                generateFeedback(jdSkills, resumeSkills);
+        // 8. Save or overwrite resume in DB
+        Resume resume = resumeRepository.findByEmail(email).orElse(new Resume());
 
-        // Save new resume
-        Resume resume = new Resume();
         resume.setName(name);
         resume.setEmail(email);
         resume.setPhone(phone);
         resume.setResumeText(cleanedResume);
-
         resume.setExactScore(Math.round(exactScore * 100.0) / 100.0);
         resume.setSemanticScore(Math.round(semanticScore * 100.0) / 100.0);
         resume.setAtsScore(roundedScore);
         resume.setMatchLevel(matchLevel);
-
         resume.setSkills(resumeSkills);
         resume.setFeedback(feedback);
         resume.setEducation("Extracted from dynamic analysis");
         resume.setExperience("Dynamic JD based analysis");
 
-        resumeRepository.save(resume);
+        resumeRepository.save(resume); // overwrite existing or save new
 
-        // Response
+        // 9. Prepare response
         Map<String, Object> response = new HashMap<>();
-
         response.put("name", name);
         response.put("email", email);
         response.put("phone", phone);
         response.put("atsScore", roundedScore);
-        response.put("exactScore",
-                Math.round(exactScore * 100.0) / 100.0);
-        response.put("semanticScore",
-                Math.round(semanticScore * 100.0) / 100.0);
+        response.put("exactScore", Math.round(exactScore * 100.0) / 100.0);
+        response.put("semanticScore", Math.round(semanticScore * 100.0) / 100.0);
         response.put("matchLevel", matchLevel);
         response.put("feedback", feedback);
         response.put("matchedSkills", matchedSkills);
         response.put("missingSkills", missingSkills);
 
+        response.put("message", "Resume analyzed and saved successfully.");
+
         return response;
     }
-
     private double calculateTfIdfCosineSimilarity(String text1, String text2) {
         // Split and clean text
         List<String> words1 = Arrays.stream(text1.toLowerCase().replaceAll("[^a-zA-Z ]", "").split("\\s+"))
@@ -657,52 +607,46 @@ public class ResumeServiceImpl implements ResumeService {
 
         return (matches / (double) jdSkills.size()) * 100;
     }
-    private List<String> generateFeedback(Set<String> jdSkills,
-                                          Set<String> resumeSkills) {
-
+    private List<String> generateFeedback(Set<String> jdSkills, Set<String> resumeSkills) {
         List<String> feedback = new ArrayList<>();
-        Set<String> missingSkills = new HashSet<>();
+        Set<String> missingSkills = new LinkedHashSet<>();
 
-        // Find missing skills
+        // Normalize JD and resume skills for comparison
+        Set<String> normalizedResumeSkills = new HashSet<>();
+        for (String skill : resumeSkills) normalizedResumeSkills.add(normalizeSkill(skill));
+
         for (String skill : jdSkills) {
-            if (!resumeSkills.contains(skill)) {
-                missingSkills.add(skill);
+            String normalizedJD = normalizeSkill(skill);
+            if (!normalizedResumeSkills.contains(normalizedJD)) {
+                missingSkills.add(normalizedJD);
             }
         }
-
-        // Convert to readable list
-        String skillsList = String.join(", ", missingSkills);
 
         // Overall assessment
         if (!missingSkills.isEmpty()) {
             feedback.add("Overall Assessment: Your resume shows partial alignment with the job requirements.");
-
             feedback.add("Skill Gap Analysis: The following important skills were identified as missing from your resume — "
-                    + skillsList + ".");
-
+                    + String.join(", ", missingSkills) + ".");
             feedback.add("Recommendation: Adding these technologies and demonstrating them through relevant projects can significantly improve your ATS score and job match potential.");
-
         } else {
             feedback.add("Overall Assessment: Excellent alignment detected between your resume and the job description.");
-
             feedback.add("Your resume already includes all key technical skills required for this role.");
         }
 
         // Profile strength suggestion
-        if (resumeSkills.size() < 5) {
+        if (normalizedResumeSkills.size() < 5) {
             feedback.add("Profile Strength: Consider including more relevant technical skills to better showcase your expertise.");
         }
 
-        // Resume quality suggestions
         feedback.add("Resume Improvement Tip: Highlight project experience where these skills were applied in real-world scenarios.");
-
         feedback.add("Optimization Tip: Use measurable achievements and action-driven language to make your resume stronger for ATS systems.");
 
         return feedback;
     }
     private Set<String> extractSkillsFromJD(String jdText) {
+        if (jdText == null) jdText = "";
 
-        // Clean the JD text properly
+        // 1️⃣ Clean JD text: remove null bytes, keep letters, numbers, +, #, ., spaces
         String cleanedText = jdText
                 .replace("\0", "")
                 .replaceAll("[^a-zA-Z0-9+#. ]", " ")
@@ -710,44 +654,49 @@ public class ResumeServiceImpl implements ResumeService {
                 .toLowerCase()
                 .trim();
 
-        Set<String> extractedSkills = new HashSet<>();
+        Set<String> extractedSkills = new LinkedHashSet<>(); // Maintain order
 
-        // Match against predefined valid skills
+        // 2️⃣ Match known VALID_SKILLS
         for (String skill : VALID_SKILLS) {
-
-            String normalizedSkill = skill.toLowerCase();
+            String normalizedSkill = normalizeSkill(skill);
             String compactSkill = normalizedSkill.replace(" ", "");
 
-            // Check both normal and compact forms
-            if (cleanedText.contains(normalizedSkill) ||
-                    cleanedText.contains(compactSkill)) {
-
-                extractedSkills.add(skill);
+            if (cleanedText.contains(normalizedSkill) || cleanedText.contains(compactSkill)) {
+                extractedSkills.add(normalizedSkill); // Always use normalized form
             }
         }
 
-        // Optional fallback (if nothing found)
+        // 3️⃣ Fallback: extract top 10 meaningful tokens if no known skills found
         if (extractedSkills.isEmpty()) {
-
             String[] tokens = cleanedText.split("\\s+");
-
             for (String word : tokens) {
-
                 if (word.length() > 3 && !STOPWORDS.contains(word)) {
                     extractedSkills.add(word);
                 }
-
-                // Limit fallback size
                 if (extractedSkills.size() >= 10) break;
             }
         }
 
         return extractedSkills;
     }
-    private Set<String> extractSkillsFromResume(String resumeText,
-                                                Set<String> jdSkills) {
+    private String normalizeSkill(String skill) {
+        if (skill == null) return "";
+        skill = skill.toLowerCase().trim();
+        switch(skill) {
+            case "java script": return "javascript";
+            case "reactjs":
+            case "react.js": return "react";
+            case "rest api": return "rest";
+            case "postgres sql": return "postgresql";
+            case "c#": return "csharp";
+            case "node.js": return "node";
+            case "springboot": return "spring boot";
+            default: return skill;
+        }
+    }
+    private Set<String> extractSkillsFromResume(String resumeText, Set<String> jdSkills) {
+        if (resumeText == null) resumeText = "";
 
-        // Clean resume text (same logic as JD cleaning)
         String cleanedResume = resumeText
                 .replace("\0", "")
                 .replaceAll("[^a-zA-Z0-9+#. ]", " ")
@@ -755,22 +704,37 @@ public class ResumeServiceImpl implements ResumeService {
                 .toLowerCase()
                 .trim();
 
-        Set<String> matchedSkills = new HashSet<>();
+        Set<String> resumeWords = new HashSet<>(Arrays.asList(cleanedResume.split("\\s+")));
 
-        //  Match JD skills in resume
-        for (String skill : jdSkills) {
+        Set<String> allSkills = new HashSet<>();
+        for (String skill : VALID_SKILLS) allSkills.add(normalizeSkill(skill));
+        for (String skill : jdSkills) allSkills.add(normalizeSkill(skill));
 
-            String normalizedSkill = skill.toLowerCase();
-            String compactSkill = normalizedSkill.replace(" ", "");
+        Set<String> matchedSkills = new LinkedHashSet<>();
 
-            // Check multiple variations
-            if (cleanedResume.contains(normalizedSkill) ||
-                    cleanedResume.contains(compactSkill)) {
+        for (String skill : allSkills) {
+            String normalizedSkill = normalizeSkill(skill);
 
-                matchedSkills.add(skill);
+            if (normalizedSkill.contains(" ")) {
+                // Multi-word skill: check if **all words present in resume**
+                String[] words = normalizedSkill.split(" ");
+                boolean allPresent = true;
+                for (String w : words) {
+                    if (!resumeWords.contains(w)) {
+                        allPresent = false;
+                        break;
+                    }
+                }
+                if (allPresent) matchedSkills.add(normalizedSkill);
+            } else {
+                // Single-word skill
+                if (resumeWords.contains(normalizedSkill)) {
+                    matchedSkills.add(normalizedSkill);
+                }
             }
         }
 
         return matchedSkills;
     }
+
 }
